@@ -1,4 +1,6 @@
-def gzerosgame(g,F=[],B=[]):
+from collections import deque
+
+def gzerosgame(g, F=None, B=None):
 	"""
 	Return the derived set for a given graph g with set of banned edges B and a initial set of vertices. The derived set is given by doing generalized zero forcing process. That is, if y is the only white neighbor of x and xy is not banned, then x could force y into black.
 
@@ -16,26 +18,40 @@ def gzerosgame(g,F=[],B=[]):
 		sage: gzerosgame(graphs.PathGraph(5),[0],[(1,2)])
 		set([0, 1])
 	"""
-	S=set(F) # suspicuous vertices
-	Black_vertices=set(F) # current black vertices
-	again=1 # iterate again or not
-	while again==1:
-		again=0
-		for x in S:
-			N=set(g.neighbors(x))
-			D=N.difference(Black_vertices) # set of white neighbors
-			if len(D)==1:
-				for v in D:
-					y=v # the only white neighbor
-				if (((x,y) in B)==False) and (((y,x) in B)==False):
-					again=1
-					S.remove(x)
-					S.add(y)
-					Black_vertices.add(y)
-				        break
-	return(Black_vertices)
+	if F is None:
+		F = []
+	if B is None:
+		B = []
+	# Precompute neighbor sets once for O(1) lookup
+	neighbors = {v: set(g.neighbors(v)) for v in g.vertices()}
+	# Normalize banned edges to frozensets for O(1) membership, handling both directions
+	banned = {frozenset(e) for e in B}
+	black = set(F)
+	in_queue = set(black)
+	queue = deque(black)
+	while queue:
+		x = queue.popleft()
+		in_queue.discard(x)
+		whites = neighbors[x] - black
+		if len(whites) != 1:
+			continue
+		(y,) = whites
+		if frozenset({x, y}) in banned:
+			continue
+		# x forces y
+		black.add(y)
+		# y is now black: add y and all black neighbors of y back to the worklist
+		# because their white-neighbor counts may have changed
+		if y not in in_queue:
+			queue.append(y)
+			in_queue.add(y)
+		for z in neighbors[y]:
+			if z in black and z not in in_queue:
+				queue.append(z)
+				in_queue.add(z)
+	return black
 
-def gZ_leq(graph, support=[], bannedset=[],i=None):
+def gZ_leq(graph, support=None, bannedset=None, i=None):
 	"""
 	For a given graph with support and banned set, if there is a zero forcing set of size i then return it; otherwise return False.
 
@@ -55,23 +71,25 @@ def gZ_leq(graph, support=[], bannedset=[],i=None):
 		sage: gZ_leq(graphs.PathGraph(5),[],[(0,1)],1) 
 		False
 	"""
+	if support is None:
+		support = []
+	if bannedset is None:
+		bannedset = []
 	if i < len(support):
-#		print 'i cannot less than the cardinality of support'
 		return False
-	j=i-len(support) # additional number of black vertices
-	VX=graph.vertices()
-	order=graph.order()
-	for y in support:
-		VX.remove(y)
-	# VX is the vertices outside support now
-	for subset in Subsets(VX,j):
-		test_set=set(support).union(subset) # the set is tested to be a zero forcing set
-		outcome=gzerosgame(graph, test_set, bannedset)
-		if len(outcome)==order:
+	j = i - len(support) # additional number of black vertices
+	support_set = set(support)
+	# Use list comprehension to avoid O(n^2) list.remove calls
+	VX = [v for v in graph.vertices() if v not in support_set]
+	order = graph.order()
+	for subset in Subsets(VX, j):
+		test_set = support_set.union(subset) # the set is tested to be a zero forcing set
+		outcome = gzerosgame(graph, test_set, bannedset)
+		if len(outcome) == order:
 			return test_set
 	return False
 
-def find_gzfs(graph, support=[], bannedset=[], upper_bound=None, lower_bound=None):
+def find_gzfs(graph, support=None, bannedset=None, upper_bound=None, lower_bound=None):
 	"""
 	For a given graph with support and banned set, return the an optimal generalized zero forcing set. If upper_bound is less than the generalized zero forcing number then return ['wrong']. If lower_bound is greater than the generalized zero forcing number then the return value will not be correct
 
@@ -91,39 +109,41 @@ def find_gzfs(graph, support=[], bannedset=[], upper_bound=None, lower_bound=Non
 		sage: find_gzfs(graphs.PathGraph(5),[1],[(3,2)])
 		set([0, 1, 3])
 	"""
-
-	VX=graph.vertices()
-	order=graph.order()
-	s=len(support)
-	for y in support:
-		VX.remove(y)
-	# VX is the vertices outside support now
-	if upper_bound==None:
-		upper_bound=order # the default upper bound
-	if lower_bound==None:
-		lower_bound=len(VX) # temporary lower bound
+	if support is None:
+		support = []
+	if bannedset is None:
+		bannedset = []
+	support_set = set(support)
+	# Use list comprehension to avoid O(n^2) list.remove calls
+	VX = [v for v in graph.vertices() if v not in support_set]
+	order = graph.order()
+	s = len(support)
+	if upper_bound is None:
+		upper_bound = order # the default upper bound
+	if lower_bound is None:
+		lower_bound = len(VX) # temporary lower bound
 		for v in VX:
-			N=set(graph.neighbors(v))
-			D=N.difference(support)
-			lower_bound=min([lower_bound,len(D)])
+			N = set(graph.neighbors(v))
+			D = N.difference(support_set)
+			lower_bound = min([lower_bound, len(D)])
 		for v in support:
-			N=set(graph.neighbors(v))
-			D=N.difference(support)
-			lower_bound=min([lower_bound,len(D)-1])
-		lower_bound=lower_bound+s # the default lower bound
-	i=upper_bound
-	find=1 # does sage find a zero forcing set of size i
-	outcome=['wrong'] # default outcome
-	while i>=lower_bound and find==1:
-		find=0
-		leq=gZ_leq(graph, support, bannedset,i) # check gZ <= i or not
-		if leq!=False:
-			outcome=leq
-			find=1
-			i=i-1
+			N = set(graph.neighbors(v))
+			D = N.difference(support_set)
+			lower_bound = min([lower_bound, len(D) - 1])
+		lower_bound = lower_bound + s # the default lower bound
+	i = upper_bound
+	find = 1 # does sage find a zero forcing set of size i
+	outcome = ['wrong'] # default outcome
+	while i >= lower_bound and find == 1:
+		find = 0
+		leq = gZ_leq(graph, support, bannedset, i) # check gZ <= i or not
+		if leq != False:
+			outcome = leq
+			find = 1
+			i = i - 1
 	return outcome
 
-def find_gZ(graph, support=[], bannedset=[], upper_bound=None, lower_bound=None):
+def find_gZ(graph, support=None, bannedset=None, upper_bound=None, lower_bound=None):
 	"""
 	For a given graph with support and banned set, return the zero. upper_bound and lower_bound could be left as default value if one is not sure.
 
@@ -177,7 +197,31 @@ def Y(g):
 	"""
 	return [('b',i) for i in g.vertices()]
 
-def tilde_bipartite(g,I=[]):
+def _tilde_bipartite_base(g):
+	"""
+	Build the invariant (I-independent) portion of the tilde_bipartite graph for g.
+	This includes all vertices X(g) and Y(g) and all adjacency-induced edges,
+	but none of the bridge edges (('a',i),('b',i)) that depend on I.
+	"""
+	h = Graph()
+	h.add_vertices(X(g))
+	h.add_vertices(Y(g))
+	for i in g.vertices():
+		for j in g.neighbors(i):
+			h.add_edge(('a', i), ('b', j))
+	return h
+
+def _tilde_bipartite_with_I(base, I):
+	"""
+	Given a base bipartite graph (from _tilde_bipartite_base) and an index set I,
+	return the full tilde_bipartite graph by copying base and adding bridge edges.
+	"""
+	h = base.copy()
+	for i in I:
+		h.add_edge(('a', i), ('b', i))
+	return h
+
+def tilde_bipartite(g, I=None):
 	"""
 	For a given graph g and an index set I, return the bipartite graph \widetilde{G}_I used to compute the exhaustive zero forcing number.
 
@@ -195,17 +239,9 @@ def tilde_bipartite(g,I=[]):
 		sage: h.edges()
 		[(('a', 0), ('b', 1), None), (('a', 1), ('b', 0), None), (('a', 1), ('b', 1), None), (('a', 1), ('b', 2), None), (('a', 2), ('b', 1), None), (('a', 2), ('b', 3), None), (('a', 3), ('b', 2), None), (('a', 3), ('b', 4), None), (('a', 4), ('b', 3), None)]
 	"""
-	E0=[(('a',i), ('b',i)) for i in I] # edges given by I
-	E1=[] # invariant edges
-	for i in g.vertices():
-		for j in g.neighbors(i):
-			E1.append((('a',i),('b',j)))
-	h=Graph()
-	h.add_vertices(X(g))
-	h.add_vertices(Y(g)) 
-	h.add_edges(E0)
-	h.add_edges(E1) # h=(X union Y, E0 union E1)
-	return h
+	if I is None:
+		I = []
+	return _tilde_bipartite_with_I(_tilde_bipartite_base(g), I)
 
 def find_EZ(g,bound=None):
 	"""
@@ -231,13 +267,17 @@ def find_EZ(g,bound=None):
 	Z=find_gZ(g) # without support and banned set, the value is the original zero forcing number
 	if bound==None:
 		bound=Z # default upper bound
-	gZ_bound=bound+order 
+	gZ_bound=bound+order
 	V=set(g.vertices())
 	e=-1 # temporary output
+	# Build the invariant base graph once; add bridge edges per subset I
+	base = _tilde_bipartite_base(g)
+	Yg = Y(g)
 	for I in Subsets(V):
-		leq=gZ_leq(tilde_bipartite(g,I),Y(g),[],e) # this avoid abundant computation
+		h = _tilde_bipartite_with_I(base, list(I))
+		leq=gZ_leq(h,Yg,[],e) # this avoid abundant computation
 		if leq==False:
-			e=find_gZ(tilde_bipartite(g,I),Y(g),[],gZ_bound,e+1)
+			e=find_gZ(h,Yg,[],gZ_bound,e+1)
 			# in this case, we already know e+1-order<=gZ-order<=bound and so e+1<=gZ<=gZ_bound
 		if e==gZ_bound:
 			break
@@ -260,7 +300,7 @@ def bridged_edges(J):
     """        
     return [(("a",j),("b",j)) for j in J];
 
-def find_loopedZ(g,I,J=[]):
+def find_loopedZ(g, I, J=None, _base=None):
     """
     For a given graph g and the index of the vertices with loops, return the zero forcing number of this looped graph.
     
@@ -268,6 +308,7 @@ def find_loopedZ(g,I,J=[]):
         g: a simple graph, the underlying graph of the looped graph.
         I: the index of the vertices with exactly one loop.
         J: the index of the vertices with double loops.
+        _base: optional precomputed base bipartite graph (from _tilde_bipartite_base) for reuse.
     
     Output:
         the zero forcing number of this (multi-)looped graph.
@@ -287,9 +328,13 @@ def find_loopedZ(g,I,J=[]):
         sage: find_loopedZ(g,I,J) 
         1
     """
-    return find_gZ(tilde_bipartite(g,I+J),Y(g),bridged_edges(J))-g.order();
+    if J is None:
+        J = []
+    if _base is None:
+        _base = _tilde_bipartite_base(g)
+    return find_gZ(_tilde_bipartite_with_I(_base, I + J), Y(g), bridged_edges(J)) - g.order()
     
-def diagonal_analysis(g,Z=None):
+def diagonal_analysis(g, Z=None):
     """
     For a given graph, do the diagonal analysis and return the set of zero-vertices and nonzero-vertices.
     Input:
@@ -310,20 +355,22 @@ def diagonal_analysis(g,Z=None):
         sage: diagonal_analysis(g);
         {0: 2, 1: 0, 2: 0, 3: 0}
     """
-    if Z==None:
-        Z=find_gZ(g);
-    diag={};
-    for v in g.vertices():
-        both=0;
-        diag[v]=2;
-        J=g.vertices();
-        J.remove(v);
-        if find_loopedZ(g,[],J)<Z:
-            both+=1;
-            diag[v]=1;
-        if find_loopedZ(g,[v],J)<Z:
-            both+=1;
-            diag[v]=0;
-        if both==2:
-            diag[v]=-1;
-    return diag;
+    if Z is None:
+        Z = find_gZ(g)
+    # Build the base bipartite graph once and reuse across all vertices
+    base = _tilde_bipartite_base(g)
+    Vg = list(g.vertices())
+    diag = {}
+    for v in Vg:
+        both = 0
+        diag[v] = 2
+        J = [u for u in Vg if u != v]
+        if find_loopedZ(g, [], J, _base=base) < Z:
+            both += 1
+            diag[v] = 1
+        if find_loopedZ(g, [v], J, _base=base) < Z:
+            both += 1
+            diag[v] = 0
+        if both == 2:
+            diag[v] = -1
+    return diag
